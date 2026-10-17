@@ -58,7 +58,7 @@ Set the environment variable:
 
 ---
 
-## 4. Launching the Service
+## 4. Launching the Service Locally
 
 ### Development Server:
 ```bash
@@ -68,11 +68,47 @@ Access at: `http://127.0.0.1:5000`
 
 ### Production WSGI (Windows via Waitress):
 ```bash
-pip install waitress
-waitress-serve --port=5000 application:app
+python -c "from waitress import serve; from application import app; serve(app, host='127.0.0.1', port=5000)"
 ```
 
 ### Production WSGI (Linux via Gunicorn):
 ```bash
-gunicorn -w 4 -b 0.0.0.0:5000 application:app
+gunicorn --bind 0.0.0.0:5000 --workers 2 --threads 4 application:app
 ```
+
+---
+
+## 5. Containerized Deployment (Docker)
+
+### Docker Build & Run:
+```bash
+docker build -t major-forest-fire:latest .
+docker run -d -p 5000:5000 --name india-forest-fire-intel major-forest-fire:latest
+```
+
+### Docker Compose:
+```bash
+docker compose up -d
+```
+Access at: `http://localhost:5000`
+
+---
+
+## 6. One-Click Cloud Deployment
+
+### A. Render (Recommended)
+1. Fork or push this repository to GitHub.
+2. In [Render Dashboard](https://dashboard.render.com/), create a new **Web Service** and select this repository.
+3. Render will automatically detect [`render.yaml`](render.yaml) or [`Procfile`](Procfile).
+4. Set optional environment variable: `FIRMS_MAP_KEY` (if live NASA key available).
+5. Deploy service.
+
+### B. Railway
+1. Connect GitHub repository in Railway dashboard.
+2. Railway detects [`Procfile`](Procfile) and executes Gunicorn automatically.
+3. Exposes public URL over HTTPS.
+
+### C. Vercel
+1. Run `vercel deploy` in the project root.
+2. Uses [`vercel.json`](vercel.json) to deploy as Python WSGI serverless functions.
+
