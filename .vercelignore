@@ -1,27 +1,31 @@
-# Large training dataset (65MB - not needed for runtime prediction or live surveillance)
-data/processed/india_fire_weather_final.csv
-data/events/
-data/features/
+# Exclude huge raw data archives and raster GeoTIFFs (multiple GBs)
+*.zip
+*.tar
+*.tar.gz
+*.tif
+*.tiff
+*.nc
+*.grib
+
+# Exclude working manuscripts and PDF/DOCX drafts
+*.pdf
+*.docx
+
+# Exclude massive non-runtime training checkpoints (Random Forest is 59MB)
+results/baselines/Random_Forest_39.joblib
+results/multimodal/*.pt
+
+# Exclude offline training data splits and heavy raw CSVs
 data/splits/
+data/processed/india_fire_weather_final.csv
 
-# Large model binaries not used by production app
-results/baselines/
-results/multimodal/
-
-# Data ingestion & preparation scripts
-download_era5_land*.py
-prepare_fire_cells.py
-build_dataset.py
-train_and_evaluate.py
-train_final_model.py
-
-# Research & development docs, tests, and artifacts
-research/
-tests/
-docs/
-reports/
+# Exclude git, dev/test caches, and virtual environments
 .git/
 .venv/
 venv/
+ENV/
+env/
+.pytest_cache/
 __pycache__/
 *.py[cod]
+tests/

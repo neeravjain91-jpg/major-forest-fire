@@ -19,7 +19,10 @@ from pathlib import Path
 import joblib
 import numpy as np
 import pandas as pd
-from lightgbm import LGBMClassifier
+try:
+    from lightgbm import LGBMClassifier
+except (ImportError, OSError):
+    LGBMClassifier = None
 from sklearn.ensemble import HistGradientBoostingClassifier, RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn.neural_network import MLPClassifier
@@ -130,11 +133,16 @@ def run_controlled_baseline_experiments(
     controlled_configs = [
         ("ExpA_HGB_31_Baseline", HistGradientBoostingClassifier(max_iter=300, learning_rate=0.05, l2_regularization=1.0, random_state=42), FEATURES_BASELINE_31),
         ("ExpB_HGB_39_Multimodal", HistGradientBoostingClassifier(max_iter=300, learning_rate=0.05, l2_regularization=1.0, random_state=42), FEATURES_MULTIMODAL_39),
-        ("ExpC_LGBM_31_Baseline", LGBMClassifier(n_estimators=300, learning_rate=0.05, num_leaves=31, random_state=42, n_jobs=-1, verbose=-1), FEATURES_BASELINE_31),
-        ("ExpD_LGBM_39_Multimodal", LGBMClassifier(n_estimators=300, learning_rate=0.05, num_leaves=31, random_state=42, n_jobs=-1, verbose=-1), FEATURES_MULTIMODAL_39),
+    ]
+    if LGBMClassifier is not None:
+        controlled_configs.extend([
+            ("ExpC_LGBM_31_Baseline", LGBMClassifier(n_estimators=300, learning_rate=0.05, num_leaves=31, random_state=42, n_jobs=-1, verbose=-1), FEATURES_BASELINE_31),
+            ("ExpD_LGBM_39_Multimodal", LGBMClassifier(n_estimators=300, learning_rate=0.05, num_leaves=31, random_state=42, n_jobs=-1, verbose=-1), FEATURES_MULTIMODAL_39),
+        ])
+    controlled_configs.extend([
         ("Logistic_Regression_39", Pipeline([("scaler", StandardScaler()), ("clf", LogisticRegression(max_iter=1000, random_state=42))]), FEATURES_MULTIMODAL_39),
         ("Random_Forest_39", RandomForestClassifier(n_estimators=100, max_depth=16, random_state=42, n_jobs=-1), FEATURES_MULTIMODAL_39),
-    ]
+    ])
 
     all_results = []
     test_preds_df = pd.DataFrame({

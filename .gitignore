@@ -51,3 +51,5 @@ fire_weather_features_*.csv
 # Exclude auxiliary bulky model checkpoints (final HGB model in results/final_model is preserved)
 results/baselines/*.joblib
 results/multimodal/*.pt
+
+.vercel

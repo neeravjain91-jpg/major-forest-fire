@@ -40,31 +40,68 @@ EVENTS_PATH = BASE_DIR / "data" / "events" / "fire_events.csv"
 
 # Model paths
 MODEL_EXP_D = BASE_DIR / "results" / "baselines" / "ExpD_LGBM_39_Multimodal.joblib"
+MODEL_EXP_B = BASE_DIR / "results" / "baselines" / "ExpB_HGB_39_Multimodal.joblib"
 MODEL_EXP_A = BASE_DIR / "results" / "baselines" / "ExpA_HGB_31_Baseline.joblib"
 MODEL_LEGACY = BASE_DIR / "results" / "final_model" / "final_hgb_model.joblib"
 
 FEATURES = FEATURES_BASELINE_31
 
-if MODEL_EXP_D.exists():
-    PRIMARY_MODEL = joblib.load(MODEL_EXP_D)
-    ACTIVE_FEATURES = FEATURES_MULTIMODAL_39
-    MODEL_NAME = "LightGBM (39-Feature Multimodal Model)"
-elif MODEL_EXP_A.exists():
-    PRIMARY_MODEL = joblib.load(MODEL_EXP_A)
-    ACTIVE_FEATURES = FEATURES_BASELINE_31
-    MODEL_NAME = "HistGradientBoosting (Baseline)"
-elif MODEL_LEGACY.exists():
-    PRIMARY_MODEL = joblib.load(MODEL_LEGACY)
-    ACTIVE_FEATURES = FEATURES_BASELINE_31
-    MODEL_NAME = "HistGradientBoosting (Legacy Baseline)"
-else:
-    raise FileNotFoundError("No trained forecasting model found.")
+PRIMARY_MODEL = None
+ACTIVE_FEATURES = FEATURES_MULTIMODAL_39
+MODEL_NAME = ""
+
+from src.models.baselines import LGBMClassifier
+
+if LGBMClassifier is not None and MODEL_EXP_D.exists():
+    try:
+        PRIMARY_MODEL = joblib.load(MODEL_EXP_D)
+        ACTIVE_FEATURES = FEATURES_MULTIMODAL_39
+        MODEL_NAME = "LightGBM (39-Feature Multimodal Model)"
+    except Exception as exc:
+        print(f"Notice: ExpD LightGBM load failed ({exc}). Using ExpB HistGradientBoosting...")
+        PRIMARY_MODEL = None
+
+if PRIMARY_MODEL is None and MODEL_EXP_B.exists():
+    try:
+        PRIMARY_MODEL = joblib.load(MODEL_EXP_B)
+        ACTIVE_FEATURES = FEATURES_MULTIMODAL_39
+        MODEL_NAME = "HistGradientBoosting (39-Feature Multimodal Model)"
+    except Exception as exc:
+        print(f"Warning: Could not load ExpB HGB model: {exc}")
+        PRIMARY_MODEL = None
+
+if PRIMARY_MODEL is None and MODEL_EXP_A.exists():
+    try:
+        PRIMARY_MODEL = joblib.load(MODEL_EXP_A)
+        ACTIVE_FEATURES = FEATURES_BASELINE_31
+        MODEL_NAME = "HistGradientBoosting (Baseline)"
+    except Exception as exc:
+        print(f"Warning: Could not load ExpA HGB model: {exc}")
+        PRIMARY_MODEL = None
+
+if PRIMARY_MODEL is None and MODEL_LEGACY.exists():
+    try:
+        PRIMARY_MODEL = joblib.load(MODEL_LEGACY)
+        ACTIVE_FEATURES = FEATURES_BASELINE_31
+        MODEL_NAME = "HistGradientBoosting (Legacy Baseline)"
+    except Exception as exc:
+        print(f"Warning: Could not load Legacy HGB model: {exc}")
+        PRIMARY_MODEL = None
+
+if PRIMARY_MODEL is None:
+    raise FileNotFoundError("No trained forecasting model could be loaded.")
 
 # Dedicated baseline model for /predict compatibility
 if MODEL_EXP_A.exists():
-    BASELINE_MODEL = joblib.load(MODEL_EXP_A)
+    try:
+        BASELINE_MODEL = joblib.load(MODEL_EXP_A)
+    except Exception:
+        BASELINE_MODEL = PRIMARY_MODEL
 elif MODEL_LEGACY.exists():
-    BASELINE_MODEL = joblib.load(MODEL_LEGACY)
+    try:
+        BASELINE_MODEL = joblib.load(MODEL_LEGACY)
+    except Exception:
+        BASELINE_MODEL = PRIMARY_MODEL
 else:
     BASELINE_MODEL = PRIMARY_MODEL
 
@@ -72,10 +109,11 @@ else:
 firms_service = FIRMSService()
 
 replay_engine = None
-if DATA_PATH.exists():
-    m_path = MODEL_EXP_D if MODEL_EXP_D.exists() else (MODEL_EXP_A if MODEL_EXP_A.exists() else MODEL_LEGACY)
-    if m_path.exists():
-        replay_engine = HistoricalReplayEngine(DATA_PATH, m_path, EVENTS_PATH)
+if DATA_PATH.exists() and PRIMARY_MODEL is not None:
+    try:
+        replay_engine = HistoricalReplayEngine(DATA_PATH, PRIMARY_MODEL, EVENTS_PATH)
+    except Exception as exc:
+        print(f"Warning: Could not initialize replay engine: {exc}")
 
 
 

@@ -19,12 +19,15 @@ from src.models.baselines import FEATURES_MULTIMODAL_39
 class HistoricalReplayEngine:
     """Historical Replay Engine for prospective forecast vs actual verification."""
 
-    def __init__(self, data_path: Path, model_path: Path, events_path: Path | None = None):
+    def __init__(self, data_path: Path, model_path: Path | object, events_path: Path | None = None):
         print(f"Initializing Replay Engine from {data_path}...", flush=True)
         self.df = pd.read_csv(data_path)
         self.df["acq_date"] = pd.to_datetime(self.df["acq_date"])
-        self.model = joblib.load(model_path)
-        self.events_df = pd.read_csv(events_path) if events_path and events_path.exists() else None
+        if isinstance(model_path, (str, Path)):
+            self.model = joblib.load(model_path)
+        else:
+            self.model = model_path
+        self.events_df = pd.read_csv(events_path) if events_path and Path(events_path).exists() else None
 
     def execute_replay(
         self,
