@@ -142,6 +142,60 @@ def compute_reliability_curve(
     return pd.DataFrame(rows)
 
 
+def compute_operational_top_k(
+    y_true: np.ndarray,
+    y_prob: np.ndarray,
+    k_list: list[int] = [10, 25, 50, 100],
+) -> dict[str, dict[str, float]]:
+    """Evaluate operational dispatch metrics at top-K alert capacities.
+
+    Parameters
+    ----------
+    y_true : np.ndarray
+        Binary ground truth labels (1 = wildfire, 0 = non-fire).
+    y_prob : np.ndarray
+        Model risk probabilities used for alert prioritization.
+    k_list : list[int]
+        Operational alert capacities (number of top locations inspected/dispatched).
+
+    Returns
+    -------
+    dict[str, dict[str, float]]
+        Dictionary keyed by "top_K" containing precision@K, recall@K, and enrichment factor.
+    """
+    y_t = np.asarray(y_true, dtype=int)
+    y_p = np.asarray(y_prob, dtype=float)
+    n = len(y_t)
+    total_positives = int(np.sum(y_t))
+    base_rate = (total_positives / n) if n > 0 else 0.0
+
+    # Sort descending by predicted probability
+    order = np.argsort(-y_p)
+    y_sorted = y_t[order]
+
+    results = {}
+    for k in k_list:
+        k_eff = min(k, n)
+        if k_eff == 0:
+            results[f"top_{k}"] = {"precision": 0.0, "recall": 0.0, "enrichment": 0.0}
+            continue
+
+        pos_in_k = int(np.sum(y_sorted[:k_eff]))
+        prec_k = pos_in_k / k_eff
+        rec_k = (pos_in_k / total_positives) if total_positives > 0 else 0.0
+        enrich = (prec_k / base_rate) if base_rate > 0 else 1.0
+
+        results[f"top_{k}"] = {
+            "precision": round(prec_k, 4),
+            "recall": round(rec_k, 4),
+            "enrichment": round(enrich, 2),
+            "fires_captured": pos_in_k,
+            "capacity": k_eff,
+        }
+
+    return results
+
+
 def evaluate_regional_breakdown(
     df: pd.DataFrame,
     y_true_col: str,
