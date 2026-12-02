@@ -1,4 +1,4 @@
-"""Probability calibration and out-of-distribution (OOD) uncertainty estimation."""
+"""Probability calibration, Bayesian prevalence adjustment, and out-of-distribution (OOD) uncertainty estimation."""
 
 from __future__ import annotations
 
@@ -48,6 +48,83 @@ class ModelCalibrator:
         elif self.method == "isotonic":
             return self.model.predict(p)
         return p
+
+
+def adjust_prevalence_odds(
+    probs: np.ndarray,
+    sample_prevalence: float = 0.5,
+    real_world_prevalence: float = 0.005,
+    eps: float = 1e-7,
+) -> np.ndarray:
+    """Adjust posterior probabilities from case-control sampling to true operational prevalence.
+
+    Uses Bayes' theorem odds adjustment:
+        odds_real = odds_sample * [pi_real / (1 - pi_real)] / [pi_sample / (1 - pi_sample)]
+        P_real = odds_real / (1 + odds_real)
+
+    Parameters
+    ----------
+    probs : np.ndarray
+        Posterior probabilities conditioned on case-control sample distribution.
+    sample_prevalence : float, default=0.5
+        Empirical positive rate in the training/validation partition (e.g. 0.5 for 1:1 design).
+    real_world_prevalence : float, default=0.005
+        Operational base rate of wildfire incidence in the target geographic domain.
+    eps : float, default=1e-7
+        Numerical stability epsilon for probability clipping.
+
+    Returns
+    -------
+    np.ndarray
+        Prevalence-adjusted probabilities reflecting real-world base-rate incidence.
+    """
+    if not (0.0 < sample_prevalence < 1.0):
+        raise ValueError(f"sample_prevalence must be in (0, 1), got {sample_prevalence}")
+    if not (0.0 < real_world_prevalence < 1.0):
+        raise ValueError(f"real_world_prevalence must be in (0, 1), got {real_world_prevalence}")
+
+    p = np.clip(np.asarray(probs, dtype=float), eps, 1.0 - eps)
+
+    # Logit-space shift: logit(p_real) = logit(p) + logit(pi_real) - logit(pi_sample)
+    logit_p = np.log(p / (1.0 - p))
+    logit_real = np.log(real_world_prevalence / (1.0 - real_world_prevalence))
+    logit_sample = np.log(sample_prevalence / (1.0 - sample_prevalence))
+
+    shifted_logit = logit_p + logit_real - logit_sample
+    
+    # Numerically stable sigmoid: 1 / (1 + exp(-x))
+    p_adjusted = 1.0 / (1.0 + np.exp(-np.clip(shifted_logit, -30.0, 30.0)))
+    return np.round(p_adjusted, 6)
+
+
+class PrevalenceAwareCalibrator:
+    """Two-stage probability calibrator: post-hoc shape calibration followed by Bayesian prevalence shift."""
+
+    def __init__(
+        self,
+        base_method: str = "isotonic",
+        sample_prevalence: float = 0.5,
+        real_world_prevalence: float = 0.005,
+    ):
+        self.base_calibrator = ModelCalibrator(method=base_method)
+        self.sample_prevalence = sample_prevalence
+        self.real_world_prevalence = real_world_prevalence
+
+    def fit(self, val_probs: np.ndarray, val_labels: np.ndarray) -> "PrevalenceAwareCalibrator":
+        self.base_calibrator.fit(val_probs, val_labels)
+        if val_labels is not None and len(val_labels) > 0:
+            emp_prev = float(np.mean(val_labels))
+            if 0.01 < emp_prev < 0.99:
+                self.sample_prevalence = emp_prev
+        return self
+
+    def calibrate(self, probs: np.ndarray) -> np.ndarray:
+        p_cal = self.base_calibrator.calibrate(probs)
+        return adjust_prevalence_odds(
+            p_cal,
+            sample_prevalence=self.sample_prevalence,
+            real_world_prevalence=self.real_world_prevalence,
+        )
 
 
 def select_validation_locked_calibrator(
