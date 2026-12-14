@@ -1,11 +1,13 @@
 """Tests for model loading, hyperparameters, feature alignment, and inference behavior."""
 import json
+import warnings
 from pathlib import Path
 import joblib
 import numpy as np
 import pandas as pd
 import pytest
 from sklearn.ensemble import HistGradientBoostingClassifier
+from sklearn.exceptions import InconsistentVersionWarning
 from sklearn.metrics import accuracy_score, precision_score, recall_score, f1_score, roc_auc_score, average_precision_score
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -38,6 +40,16 @@ def loaded_model():
 def test_model_artifact_exists():
     """Trained joblib artifact must exist in results/final_model/."""
     assert MODEL_PATH.exists()
+
+
+def test_model_loads_without_version_warning():
+    """Loading the serialized baseline model must not emit InconsistentVersionWarning."""
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", InconsistentVersionWarning)
+        model = joblib.load(MODEL_PATH)
+    version_warnings = [w for w in caught if issubclass(w.category, InconsistentVersionWarning)]
+    assert model is not None
+    assert version_warnings == [], f"Unexpected version warnings: {[str(w.message) for w in version_warnings]}"
 
 
 def test_model_class_and_hyperparameters(loaded_model):
