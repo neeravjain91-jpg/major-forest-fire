@@ -149,6 +149,7 @@ class FIRMSService:
                 source=source,
                 day_range=day_range,
                 min_frp=min_frp,
+                min_confidence=min_confidence,
             )
             return data
 
@@ -169,6 +170,7 @@ class FIRMSService:
                         source=source,
                         day_range=day_range,
                         min_frp=min_frp,
+                        min_confidence=min_confidence,
                     )
 
                 if resp.status_code != 200:
@@ -183,6 +185,7 @@ class FIRMSService:
                             source=source,
                             day_range=day_range,
                             min_frp=min_frp,
+                            min_confidence=min_confidence,
                         )
                     continue
 
@@ -219,6 +222,7 @@ class FIRMSService:
                 source=source,
                 day_range=day_range,
                 min_frp=min_frp,
+                min_confidence=min_confidence,
             )
 
     def _process_records(
@@ -331,6 +335,7 @@ class FIRMSService:
         source: str = "ALL",
         day_range: int = 1,
         min_frp: float = 0.0,
+        min_confidence: str = "all",
     ) -> Dict[str, Any]:
         """Realistic sample of active forest fire detections across India for demonstration when API is unconfigured."""
         now = datetime.now(timezone.utc)
@@ -371,8 +376,19 @@ class FIRMSService:
             {"lat": 8.8400, "lon": 77.1500, "frp": 24.1, "conf": "Nominal", "sat": "NOAA-20 VIIRS", "time": "0905", "ti4": 332.0, "dn": "Day"},
         ]
 
+        source_upper = source.upper()
+        target_satellite = VALID_SOURCES.get(source_upper) if source_upper not in ("ALL", "ALL_VIIRS") else None
+        conf_filter = min_confidence.lower().strip()
+
         fires: List[Dict[str, Any]] = []
         for p in sample_points:
+            if target_satellite and p["sat"] != target_satellite:
+                continue
+            conf_lower = p["conf"].lower()
+            if conf_filter == "nominal_or_high" and conf_lower == "low":
+                continue
+            if conf_filter == "high" and conf_lower != "high":
+                continue
             frp = p["frp"]
             if frp < min_frp:
                 continue

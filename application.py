@@ -14,6 +14,7 @@ Not an operational disaster dispatch, emergency alert, or civil warning system.
 from __future__ import annotations
 
 import logging
+import math
 from pathlib import Path
 
 import joblib
@@ -21,7 +22,7 @@ import numpy as np
 import pandas as pd
 from flask import Flask, jsonify, render_template, request, send_file
 
-from firms_service import BOUNDARY_PATH, FIRMSService
+from firms_service import BOUNDARY_PATH, VALID_SOURCES, FIRMSService
 from src.models.baselines import FEATURES_BASELINE_31, FEATURES_MULTIMODAL_39
 from src.replay.historical_replay import HistoricalReplayEngine
 
@@ -171,6 +172,27 @@ def research_page():
     )
 
 
+def _compute_epistemic_uncertainty(recurrence: float) -> float:
+    """Compute bounded epistemic uncertainty from normalized fire history recurrence."""
+    bounded_recurrence = min(1.0, max(0.0, float(recurrence)))
+    return round(float(0.015 + (1.0 - bounded_recurrence) * 0.01), 4)
+
+
+def _parse_finite_float(raw_val: object, field_name: str) -> float:
+    """Parse a required numeric input and reject booleans, blanks, NaN, and Inf."""
+    if raw_val is None or (isinstance(raw_val, str) and raw_val.strip() == ""):
+        raise ValueError(f"Missing required feature: {field_name}")
+    if isinstance(raw_val, bool):
+        raise ValueError(f"Feature {field_name} must be a finite numeric value")
+    try:
+        val = float(raw_val)
+    except (ValueError, TypeError) as exc:
+        raise ValueError(f"Feature {field_name} must be a numeric value") from exc
+    if not math.isfinite(val):
+        raise ValueError(f"Feature {field_name} must be a finite numeric value")
+    return val
+
+
 @app.route("/predict", methods=["GET", "POST"])
 def predict():
     """Model-based risk evaluation using the validated 31-feature ML model."""
@@ -183,16 +205,12 @@ def predict():
 
     if request.method == "POST":
         try:
+            if not isinstance(data, dict) and is_json:
+                raise ValueError("Request JSON body must be a JSON object")
             if data is None:
                 raise ValueError("No input data provided")
             for feature in FEATURES:
-                raw_val = data.get(feature)
-                if raw_val is None or (isinstance(raw_val, str) and raw_val.strip() == ""):
-                    raise ValueError(f"Missing required feature: {feature}")
-                try:
-                    input_values[feature] = float(raw_val)
-                except (ValueError, TypeError):
-                    raise ValueError(f"Feature {feature} must be a numeric value")
+                input_values[feature] = _parse_finite_float(data.get(feature), feature)
 
             row = pd.DataFrame([[input_values[f] for f in FEATURES]], columns=FEATURES)
             probability = float(BASELINE_MODEL.predict_proba(row)[0, 1])
@@ -226,12 +244,16 @@ def predict():
 @app.route("/api/forecast", methods=["POST"])
 def api_forecast():
     """Multimodal forward risk inference with calibration and OOD uncertainty."""
-    data = request.get_json(silent=True) or request.form
+    is_json = request.is_json or (request.content_type and "json" in request.content_type)
+    raw_json = request.get_json(silent=True) if is_json else None
+    if is_json and not isinstance(raw_json, dict):
+        return jsonify({"status": "error", "message": "Request JSON body must be a JSON object."}), 400
+    data = raw_json if isinstance(raw_json, dict) else request.form
     try:
         inputs = {}
         for feat in ACTIVE_FEATURES:
             val = data.get(feat)
-            if val is None or str(val).strip() == "":
+            if val is None or (isinstance(val, str) and val.strip() == ""):
                 if feat == "elevation_m":
                     inputs[feat] = 350.0
                 elif feat == "slope_deg":
@@ -251,13 +273,13 @@ def api_forecast():
                 else:
                     raise ValueError(f"Missing required feature: {feat}")
             else:
-                inputs[feat] = float(val)
+                inputs[feat] = _parse_finite_float(val, feat)
 
         row = pd.DataFrame([[inputs[f] for f in ACTIVE_FEATURES]], columns=ACTIVE_FEATURES)
         raw_prob = float(PRIMARY_MODEL.predict_proba(row)[0, 1])
 
         recurrence = inputs.get("fire_history_recurrence", 0.1)
-        uncertainty = round(float(0.015 + max(0.0, 1.0 - recurrence) * 0.01), 4)
+        uncertainty = _compute_epistemic_uncertainty(recurrence)
 
         return jsonify({
             "status": "success",
@@ -293,11 +315,28 @@ def api_historical_replay():
     """Execute historical forecast vs actual replay for an arbitrary date."""
     if replay_engine is None:
         return jsonify({"status": "error", "message": "Replay engine not initialized."}), 500
-    date_str = request.args.get("date", "2024-03-25")
-    threshold = float(request.args.get("threshold", 0.40))
+    date_str = request.args.get("date", "2024-03-25").strip()
+    if not date_str:
+        return jsonify({"status": "error", "message": "Parameter 'date' must not be empty."}), 400
     try:
-        res = replay_engine.execute_replay(date_str, probability_threshold=threshold)
+        parsed_date = pd.to_datetime(date_str, errors="raise")
+        if pd.isna(parsed_date):
+            raise ValueError("Parsed date is NaT")
+    except (ValueError, TypeError):
+        return jsonify({"status": "error", "message": f"Invalid 'date' parameter: {date_str!r}."}), 400
+
+    try:
+        threshold = _parse_finite_float(request.args.get("threshold", "0.40"), "threshold")
+    except ValueError as exc:
+        return jsonify({"status": "error", "message": str(exc)}), 400
+    if not (0.0 <= threshold <= 1.0):
+        return jsonify({"status": "error", "message": "Parameter 'threshold' must be between 0.0 and 1.0."}), 400
+
+    try:
+        res = replay_engine.execute_replay(parsed_date.strftime("%Y-%m-%d"), probability_threshold=threshold)
         return jsonify({"status": "success", "data": res})
+    except ValueError as exc:
+        return jsonify({"status": "error", "message": str(exc)}), 400
     except Exception as exc:
         return jsonify({"status": "error", "message": str(exc)}), 500
 
@@ -332,10 +371,26 @@ def api_research_status():
 @app.route("/api/live-fires", methods=["GET"])
 def api_live_fires():
     """Fetch active fire observations strictly filtered to sovereign India."""
-    source = request.args.get("source", "ALL")
-    day_range = int(request.args.get("days", 1))
-    min_frp = float(request.args.get("min_frp", 0.0))
-    min_confidence = request.args.get("confidence", "all")
+    source = request.args.get("source", "ALL").strip().upper()
+    if source not in ("ALL", "ALL_VIIRS") and source not in VALID_SOURCES:
+        return jsonify({"status": "error", "message": f"Unsupported satellite source: {source!r}."}), 400
+
+    raw_days = request.args.get("days", "1").strip()
+    try:
+        day_range = int(raw_days)
+    except (ValueError, TypeError):
+        return jsonify({"status": "error", "message": f"Invalid 'days' parameter: {raw_days!r}."}), 400
+
+    try:
+        min_frp = _parse_finite_float(request.args.get("min_frp", "0.0"), "min_frp")
+    except ValueError as exc:
+        return jsonify({"status": "error", "message": str(exc)}), 400
+    if min_frp < 0.0:
+        return jsonify({"status": "error", "message": "Parameter 'min_frp' must be >= 0.0."}), 400
+
+    min_confidence = request.args.get("confidence", "all").strip().lower()
+    if min_confidence not in ("all", "nominal_or_high", "high"):
+        return jsonify({"status": "error", "message": f"Unsupported 'confidence' filter: {min_confidence!r}."}), 400
 
     data = firms_service.fetch_live_fires(
         source=source,
