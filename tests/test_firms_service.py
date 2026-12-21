@@ -105,3 +105,19 @@ def test_no_api_secret_leakage(firms_svc):
     assert "secret" not in data_str
     assert "token" not in data_str
     assert "password" not in data_str
+
+
+def test_demo_mode_applies_source_and_confidence_filters(monkeypatch, firms_svc):
+    """Demo fallback mode must honor satellite source and confidence filters."""
+    monkeypatch.delenv("FIRMS_MAP_KEY", raising=False)
+    monkeypatch.setattr(firms_svc, "get_api_key", lambda: None)
+
+    high_only = firms_svc.fetch_live_fires(source="VIIRS_NOAA20_NRT", min_confidence="high")
+    assert high_only["is_demo"] is True
+    assert len(high_only["fires"]) > 0
+    assert all(f["satellite"] == "NOAA-20 VIIRS" for f in high_only["fires"])
+    assert all(f["confidence"] == "High" for f in high_only["fires"])
+
+    no_low = firms_svc.fetch_live_fires(min_confidence="nominal_or_high")
+    assert all(f["confidence"] != "Low" for f in no_low["fires"])
+

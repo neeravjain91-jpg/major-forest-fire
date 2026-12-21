@@ -1,7 +1,7 @@
 """Tests for Flask application endpoints, JSON API, form submissions, and input validation."""
 import json
 import pytest
-from application import app, FEATURES
+from application import ACTIVE_FEATURES, FEATURES, _compute_epistemic_uncertainty, app
 
 
 @pytest.fixture
@@ -188,4 +188,89 @@ def test_api_research_status(client):
     metrics = data["research_metrics"]
     assert "baselines" in metrics
     assert "bootstrap_intervals" in metrics
+
+
+@pytest.mark.parametrize("bad_value", [float("nan"), float("inf"), float("-inf"), True, False, "nan", "inf"])
+def test_predict_endpoint_rejects_non_finite_and_boolean(client, valid_payload, bad_value):
+    """POST /predict must reject NaN, Inf, and boolean values with HTTP 400."""
+    payload = dict(valid_payload)
+    payload["temp_1d"] = bad_value
+    resp = client.post("/predict", json=payload)
+    assert resp.status_code == 400
+    assert "error" in resp.get_json()
+
+
+def test_api_forecast_rejects_non_object_and_non_finite(client, valid_payload):
+    """POST /api/forecast must reject non-object JSON bodies and non-finite inputs."""
+    resp_list = client.post("/api/forecast", json=[1, 2, 3])
+    assert resp_list.status_code == 400
+    assert resp_list.get_json()["status"] == "error"
+
+    bad_payload = dict(valid_payload)
+    bad_payload["temp_1d"] = "NaN"
+    resp_nan = client.post("/api/forecast", json=bad_payload)
+    assert resp_nan.status_code == 400
+    assert resp_nan.get_json()["status"] == "error"
+
+
+def test_api_forecast_clamps_recurrence_uncertainty(client, valid_payload):
+    """Out-of-range fire_history_recurrence must keep epistemic_uncertainty bounded."""
+    assert _compute_epistemic_uncertainty(-5.0) == pytest.approx(0.025)
+    assert _compute_epistemic_uncertainty(0.0) == pytest.approx(0.025)
+    assert _compute_epistemic_uncertainty(0.1) == pytest.approx(0.024)
+    assert _compute_epistemic_uncertainty(1.0) == pytest.approx(0.015)
+    assert _compute_epistemic_uncertainty(5.0) == pytest.approx(0.015)
+
+    payload_low = dict(valid_payload)
+    payload_low["fire_history_recurrence"] = -5.0
+    resp_low = client.post("/api/forecast", json=payload_low)
+    assert resp_low.status_code == 200
+    expected_low = 0.025 if "fire_history_recurrence" in ACTIVE_FEATURES else 0.024
+    assert resp_low.get_json()["epistemic_uncertainty"] == pytest.approx(expected_low)
+
+    payload_high = dict(valid_payload)
+    payload_high["fire_history_recurrence"] = 5.0
+    resp_high = client.post("/api/forecast", json=payload_high)
+    assert resp_high.status_code == 200
+    expected_high = 0.015 if "fire_history_recurrence" in ACTIVE_FEATURES else 0.024
+    assert resp_high.get_json()["epistemic_uncertainty"] == pytest.approx(expected_high)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "date=not-a-date&threshold=0.4",
+        "date=&threshold=0.4",
+        "date=2024-03-25&threshold=abc",
+        "date=2024-03-25&threshold=1.5",
+        "date=2024-03-25&threshold=-0.1",
+        "date=2024-03-25&threshold=nan",
+    ],
+)
+def test_api_historical_replay_invalid_params(client, query):
+    """GET /api/historical-replay must return HTTP 400 on malformed dates or thresholds."""
+    resp = client.get(f"/api/historical-replay?{query}")
+    assert resp.status_code == 400
+    data = resp.get_json()
+    assert data["status"] == "error"
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "days=abc",
+        "min_frp=xyz",
+        "min_frp=-5",
+        "min_frp=nan",
+        "confidence=ultra",
+        "source=INVALID_SAT",
+    ],
+)
+def test_api_live_fires_invalid_params(client, query):
+    """GET /api/live-fires must return HTTP 400 on invalid query parameters."""
+    resp = client.get(f"/api/live-fires?{query}")
+    assert resp.status_code == 400
+    data = resp.get_json()
+    assert data["status"] == "error"
+
 
