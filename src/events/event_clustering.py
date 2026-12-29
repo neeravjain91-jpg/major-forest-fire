@@ -20,6 +20,7 @@ def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     dphi = math.radians(lat2 - lat1)
     dlambda = math.radians(lon2 - lon1)
     a = math.sin(dphi / 2.0) ** 2 + math.cos(phi1) * math.cos(phi2) * math.sin(dlambda / 2.0) ** 2
+    a = min(1.0, max(0.0, a))
     return 2.0 * r * math.atan2(math.sqrt(a), math.sqrt(1.0 - a))
 
 
@@ -87,8 +88,20 @@ def cluster_fire_events(
         2. events_summary: Summary table of each unique fire event.
     """
     df = fire_df.copy()
-    if "acq_date" not in df.columns:
-        raise ValueError("Missing 'acq_date' column in fire dataframe.")
+    required_cols = {"acq_date", "grid_lat", "grid_lon"}
+    missing = sorted(required_cols - set(df.columns))
+    if missing:
+        raise ValueError(f"Missing required column(s) in fire dataframe: {missing}")
+
+    summary_cols = [
+        "event_id", "start_date", "end_date", "duration_days",
+        "centroid_lat", "centroid_lon", "detection_count",
+        "max_frp", "mean_frp", "bbox_min_lat", "bbox_max_lat",
+        "bbox_min_lon", "bbox_max_lon", "displacement_km", "movement_bearing_deg",
+    ]
+    if len(df) == 0:
+        df["event_id"] = pd.Series(dtype=str)
+        return df, pd.DataFrame(columns=summary_cols)
 
     df["acq_date"] = pd.to_datetime(df["acq_date"])
     # Sort chronologically
@@ -124,10 +137,11 @@ def cluster_fire_events(
             candidate_indices = np.where(candidate_mask)[0]
 
             for cand in candidate_indices:
-                # Approximate quick box check (1 deg ~ 111 km)
+                # Latitude-adjusted bounding box pre-filter (1 deg lon ~ 111 * cos(lat) km)
                 d_lat = abs(lats[cand] - curr_lat)
                 d_lon = abs(lons[cand] - curr_lon)
-                if d_lat * 111.0 > spatial_radius_km or d_lon * 111.0 > spatial_radius_km:
+                cos_lat = max(1e-6, math.cos(math.radians(curr_lat)))
+                if d_lat * 111.0 > spatial_radius_km or d_lon * 111.0 * cos_lat > spatial_radius_km:
                     continue
 
                 dist_km = haversine_km(curr_lat, curr_lon, lats[cand], lons[cand])
@@ -171,7 +185,7 @@ def cluster_fire_events(
             "movement_bearing_deg": bearing,
         })
 
-    events_summary = pd.DataFrame(event_records)
+    events_summary = pd.DataFrame(event_records, columns=summary_cols)
     return df, events_summary
 
 
@@ -210,8 +224,8 @@ def run_threshold_sensitivity_study(
                 "total_events": len(events),
                 "multi_day_events": len(multi_day),
                 "multi_day_pct": round(100.0 * len(multi_day) / max(1, len(events)), 1),
-                "mean_duration_days": round(events["duration_days"].mean(), 2),
-                "max_duration_days": int(events["duration_days"].max()),
-                "mean_displacement_km": round(multi_day["displacement_km"].mean() if len(multi_day) else 0.0, 2),
+                "mean_duration_days": round(float(events["duration_days"].mean()), 2) if len(events) else 0.0,
+                "max_duration_days": int(events["duration_days"].max()) if len(events) else 0,
+                "mean_displacement_km": round(float(multi_day["displacement_km"].mean()), 2) if len(multi_day) else 0.0,
             })
     return pd.DataFrame(results)

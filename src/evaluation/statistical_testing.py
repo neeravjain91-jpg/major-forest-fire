@@ -12,6 +12,20 @@ from sklearn.metrics import (
 )
 
 
+def _calc_metric(y: np.ndarray, p: np.ndarray, metric_name: str) -> float:
+    """Evaluate a supported binary classification metric safely."""
+    if metric_name == "roc_auc":
+        return float(roc_auc_score(y, p)) if len(np.unique(y)) > 1 else 0.5
+    if metric_name == "pr_auc":
+        return float(average_precision_score(y, p)) if len(np.unique(y)) > 1 else 0.0
+    if metric_name == "brier":
+        return float(brier_score_loss(y, p))
+    if metric_name == "f1":
+        pred = (p >= 0.5).astype(int)
+        return float(f1_score(y, pred, zero_division=0))
+    raise ValueError(f"Unsupported metric: {metric_name}")
+
+
 def compute_precision_recall_at_k(
     y_true: np.ndarray,
     y_prob: np.ndarray,
@@ -43,7 +57,9 @@ def compute_precision_recall_at_k(
 
     results = []
     for k in k_list:
-        k_eff = min(k, n)
+        if k < 0:
+            raise ValueError(f"k must be non-negative, got {k}.")
+        k_eff = min(int(k), n)
         top_k_labels = y_t_sorted[:k_eff]
         hits = int(np.sum(top_k_labels))
         prec_k = hits / float(k_eff) if k_eff > 0 else 0.0
@@ -80,21 +96,8 @@ def compute_bootstrap_confidence_interval(
     rng = np.random.default_rng(seed)
     deltas = []
 
-    def calc_metric(y, p):
-        if metric_name == "roc_auc":
-            return roc_auc_score(y, p) if len(np.unique(y)) > 1 else 0.5
-        elif metric_name == "pr_auc":
-            return average_precision_score(y, p) if len(np.unique(y)) > 1 else 0.0
-        elif metric_name == "brier":
-            return brier_score_loss(y, p)
-        elif metric_name == "f1":
-            pred = (p >= 0.5).astype(int)
-            return f1_score(y, pred, zero_division=0)
-        else:
-            raise ValueError(f"Unsupported metric: {metric_name}")
-
-    base_a = calc_metric(y_t, p_a)
-    base_b = calc_metric(y_t, p_b)
+    base_a = _calc_metric(y_t, p_a, metric_name)
+    base_b = _calc_metric(y_t, p_b, metric_name)
     obs_delta = base_a - base_b
 
     for _ in range(n_bootstraps):
@@ -102,9 +105,12 @@ def compute_bootstrap_confidence_interval(
         by = y_t[boot_idx]
         if len(np.unique(by)) < 2:
             continue
-        m_a = calc_metric(by, p_a[boot_idx])
-        m_b = calc_metric(by, p_b[boot_idx])
+        m_a = _calc_metric(by, p_a[boot_idx], metric_name)
+        m_b = _calc_metric(by, p_b[boot_idx], metric_name)
         deltas.append(m_a - m_b)
+
+    if not deltas:
+        raise ValueError("No valid two-class bootstrap resamples produced.")
 
     deltas = np.array(deltas)
     ci_lower = float(np.percentile(deltas, 2.5))
@@ -154,24 +160,11 @@ def compute_factorial_interaction_bootstrap(
     p_d = np.asarray(prob_d, dtype=float)
     n = len(y_t)
 
-    def calc_metric(y, p):
-        if metric_name == "roc_auc":
-            return roc_auc_score(y, p) if len(np.unique(y)) > 1 else 0.5
-        elif metric_name == "pr_auc":
-            return average_precision_score(y, p) if len(np.unique(y)) > 1 else 0.0
-        elif metric_name == "brier":
-            return brier_score_loss(y, p)
-        elif metric_name == "f1":
-            pred = (p >= 0.5).astype(int)
-            return f1_score(y, pred, zero_division=0)
-        else:
-            raise ValueError(f"Unsupported metric: {metric_name}")
-
     # Point estimates on observed test set
-    mA = calc_metric(y_t, p_a)
-    mB = calc_metric(y_t, p_b)
-    mC = calc_metric(y_t, p_c)
-    mD = calc_metric(y_t, p_d)
+    mA = _calc_metric(y_t, p_a, metric_name)
+    mB = _calc_metric(y_t, p_b, metric_name)
+    mC = _calc_metric(y_t, p_c, metric_name)
+    mD = _calc_metric(y_t, p_d, metric_name)
 
     obs_effects = {
         "feature_effect_hgb": mB - mA,
@@ -191,10 +184,10 @@ def compute_factorial_interaction_bootstrap(
         by = y_t[boot_idx]
         if len(np.unique(by)) < 2:
             continue
-        bA = calc_metric(by, p_a[boot_idx])
-        bB = calc_metric(by, p_b[boot_idx])
-        bC = calc_metric(by, p_c[boot_idx])
-        bD = calc_metric(by, p_d[boot_idx])
+        bA = _calc_metric(by, p_a[boot_idx], metric_name)
+        bB = _calc_metric(by, p_b[boot_idx], metric_name)
+        bC = _calc_metric(by, p_c[boot_idx], metric_name)
+        bD = _calc_metric(by, p_d[boot_idx], metric_name)
 
         fe_hgb = bB - bA
         fe_lgb = bD - bC
@@ -209,6 +202,9 @@ def compute_factorial_interaction_bootstrap(
         boot_effects["model_main_effect"].append((me_31 + me_39) / 2.0)
 
         boot_effects["interaction"].append(fe_lgb - fe_hgb)
+
+    if not boot_effects["interaction"]:
+        raise ValueError("No valid two-class bootstrap resamples produced.")
 
     summary = {}
     for eff_name, vals in boot_effects.items():
@@ -255,21 +251,8 @@ def compute_block_bootstrap_confidence_interval(
 
     block_to_indices = {b: np.where(b_ids == b)[0] for b in unique_blocks}
 
-    def calc_metric(y, p):
-        if metric_name == "roc_auc":
-            return roc_auc_score(y, p) if len(np.unique(y)) > 1 else 0.5
-        elif metric_name == "pr_auc":
-            return average_precision_score(y, p) if len(np.unique(y)) > 1 else 0.0
-        elif metric_name == "brier":
-            return brier_score_loss(y, p)
-        elif metric_name == "f1":
-            pred = (p >= 0.5).astype(int)
-            return f1_score(y, pred, zero_division=0)
-        else:
-            raise ValueError(f"Unsupported metric: {metric_name}")
-
-    base_a = calc_metric(y_t, p_a)
-    base_b = calc_metric(y_t, p_b)
+    base_a = _calc_metric(y_t, p_a, metric_name)
+    base_b = _calc_metric(y_t, p_b, metric_name)
     obs_delta = base_a - base_b
 
     rng = np.random.default_rng(seed)
@@ -281,9 +264,12 @@ def compute_block_bootstrap_confidence_interval(
         by = y_t[boot_idx]
         if len(np.unique(by)) < 2:
             continue
-        m_a = calc_metric(by, p_a[boot_idx])
-        m_b = calc_metric(by, p_b[boot_idx])
+        m_a = _calc_metric(by, p_a[boot_idx], metric_name)
+        m_b = _calc_metric(by, p_b[boot_idx], metric_name)
         deltas.append(m_a - m_b)
+
+    if not deltas:
+        raise ValueError("No valid two-class bootstrap resamples produced.")
 
     deltas = np.array(deltas)
     ci_lower = float(np.percentile(deltas, 2.5))
