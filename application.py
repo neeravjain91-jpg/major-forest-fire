@@ -13,13 +13,16 @@ Not an operational disaster dispatch, emergency alert, or civil warning system.
 
 from __future__ import annotations
 
+import json
 import logging
+import time
+from collections import deque
 from pathlib import Path
 
 import joblib
 import numpy as np
 import pandas as pd
-from flask import Flask, jsonify, render_template, request, send_file
+from flask import Flask, g, jsonify, render_template, request, send_file
 
 from firms_service import BOUNDARY_PATH, FIRMSService
 from src.models.baselines import FEATURES_BASELINE_31, FEATURES_MULTIMODAL_39
@@ -28,6 +31,55 @@ from src.replay.historical_replay import HistoricalReplayEngine
 logger = logging.getLogger(__name__)
 
 app = Flask(__name__)
+
+_LATENCY_SAMPLES: deque = deque(maxlen=500)
+_EVENTS_CACHE: dict = {"mtime": None, "records": []}
+
+
+def _compute_p95(samples: deque) -> float:
+    if not samples:
+        return 0.0
+    ordered = sorted(samples)
+    idx = max(0, int(len(ordered) * 0.95) - 1)
+    return round(ordered[idx], 2)
+
+
+@app.before_request
+def _record_request_start():
+    g._req_started = time.perf_counter()
+
+
+@app.after_request
+def _apply_observability_and_security(response):
+    started = getattr(g, "_req_started", None)
+    if started is not None:
+        duration_ms = round((time.perf_counter() - started) * 1000, 2)
+        _LATENCY_SAMPLES.append(duration_ms)
+        response.headers["X-Response-Time-Ms"] = str(duration_ms)
+        logger.info(
+            json.dumps({
+                "service": "wildfire-intelligence-api",
+                "method": request.method,
+                "path": request.path,
+                "status": response.status_code,
+                "duration_ms": duration_ms,
+            })
+        )
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "SAMEORIGIN"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    return response
+
+
+@app.route("/api/metrics", methods=["GET"])
+def api_metrics():
+    """Return rolling API latency statistics including p95 latency."""
+    return jsonify({
+        "service": "wildfire-intelligence-api",
+        "sample_count": len(_LATENCY_SAMPLES),
+        "p95_latency_ms": _compute_p95(_LATENCY_SAMPLES),
+        "avg_latency_ms": round(sum(_LATENCY_SAMPLES) / len(_LATENCY_SAMPLES), 2) if _LATENCY_SAMPLES else 0.0,
+    })
 
 BASE_DIR = Path(__file__).resolve().parent
 
@@ -277,14 +329,30 @@ def api_forecast():
 
 @app.route("/api/active-events", methods=["GET"])
 def api_active_events():
-    """Return top active spatiotemporal fire complexes."""
+    """Return paginated active spatiotemporal fire complexes (mtime-cached CSV)."""
     if not EVENTS_PATH.exists():
-        return jsonify({"events": [], "count": 0})
-    df_evts = pd.read_csv(EVENTS_PATH)
-    multi_day = df_evts[df_evts["duration_days"] > 1].tail(50)
+        return jsonify({"events": [], "count": 0, "total": 0})
+    try:
+        limit = max(1, min(200, int(request.args.get("limit", 50))))
+        offset = max(0, int(request.args.get("offset", 0)))
+    except ValueError:
+        return jsonify({"status": "error", "message": "Invalid pagination parameters."}), 400
+
+    mtime = EVENTS_PATH.stat().st_mtime
+    if _EVENTS_CACHE["mtime"] != mtime:
+        df_evts = pd.read_csv(EVENTS_PATH)
+        multi_day = df_evts[df_evts["duration_days"] > 1]
+        _EVENTS_CACHE["records"] = multi_day.to_dict(orient="records")
+        _EVENTS_CACHE["mtime"] = mtime
+
+    all_records = _EVENTS_CACHE["records"]
+    page = all_records[offset:offset + limit]
     return jsonify({
-        "count": len(multi_day),
-        "events": multi_day.to_dict(orient="records"),
+        "count": len(page),
+        "total": len(all_records),
+        "limit": limit,
+        "offset": offset,
+        "events": page,
     })
 
 
@@ -362,7 +430,7 @@ def api_firms_status():
     return jsonify({
         "has_key": bool(key),
         "mode": mode,
-        "key_masked": f"{key[:4]}...{key[-4:]}" if key and len(key) >= 8 else ("Configured" if key else "Not Configured"),
+        "key_status": "Configured" if key else "Not Configured",
         "boundary_loaded": firms_service._prepared_india is not None,
     })
 

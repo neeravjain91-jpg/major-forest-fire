@@ -43,13 +43,23 @@ BOUNDARY_PATH = BASE_DIR / "data" / "processed" / "india_boundary.geojson"
 class FIRMSService:
     """Service to fetch, filter, and analyze real-time NASA FIRMS active fire data for India."""
 
-    def __init__(self, boundary_path: Path = BOUNDARY_PATH, cache_ttl_seconds: int = 900):
+    def __init__(
+        self,
+        boundary_path: Path = BOUNDARY_PATH,
+        cache_ttl_seconds: int = 900,
+        circuit_failure_threshold: int = 3,
+        circuit_cooldown_seconds: int = 60,
+    ):
         self.boundary_path = boundary_path
         self.cache_ttl = cache_ttl_seconds
         self._cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
         self._lock = threading.Lock()
         self._india_polygon = None
         self._prepared_india = None
+        self._circuit_failure_threshold = circuit_failure_threshold
+        self._circuit_cooldown_seconds = circuit_cooldown_seconds
+        self._consecutive_failures = 0
+        self._circuit_open_until = 0.0
         self._init_boundary()
 
     def _init_boundary(self) -> None:
@@ -152,6 +162,16 @@ class FIRMSService:
             )
             return data
 
+        # Circuit breaker: fail fast to fallback during upstream NASA FIRMS outage
+        with self._lock:
+            if time.time() < self._circuit_open_until:
+                return self._generate_fallback_data(
+                    reason="DEMO MODE: NASA FIRMS circuit breaker is temporarily open after repeated upstream errors. Displaying calibrated demo observations.",
+                    source=source,
+                    day_range=day_range,
+                    min_frp=min_frp,
+                )
+
         try:
             sources_to_query = (
                 list(VALID_SOURCES.keys()) if source.upper() in ("ALL", "ALL_VIIRS") else [source]
@@ -205,6 +225,8 @@ class FIRMSService:
             }
 
             with self._lock:
+                self._consecutive_failures = 0
+                self._circuit_open_until = 0.0
                 if len(self._cache) >= MAX_CACHE_SIZE:
                     oldest_key = min(self._cache.keys(), key=lambda k: self._cache[k][0])
                     del self._cache[oldest_key]
@@ -213,6 +235,10 @@ class FIRMSService:
             return result
 
         except Exception as exc:
+            with self._lock:
+                self._consecutive_failures += 1
+                if self._consecutive_failures >= self._circuit_failure_threshold:
+                    self._circuit_open_until = time.time() + self._circuit_cooldown_seconds
             logger.error(f"Error querying NASA FIRMS API: {exc}")
             return self._generate_fallback_data(
                 reason=f"DEMO MODE: NASA FIRMS API connection error ({exc}). Displaying calibrated demo observations.",
