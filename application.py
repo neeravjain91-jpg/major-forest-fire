@@ -66,7 +66,7 @@ def _apply_observability_and_security(response):
             })
         )
     response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["X-Frame-Options"] = "SAMEORIGIN"
+    response.headers["Content-Security-Policy"] = "frame-ancestors 'self' https://neerav-jain-portfolio.vercel.app"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     return response
 
